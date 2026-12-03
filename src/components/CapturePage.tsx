@@ -9,7 +9,7 @@ import {
   speak,
   type DictionaryEntry,
 } from "../lib/dictionary";
-import { detectType, itemFromEntry, itemFromText } from "../lib/items";
+import { detectType, itemFromEntry, itemFromGrammar, itemFromText } from "../lib/items";
 import { createCard } from "../lib/scheduler";
 import { useDebounced } from "../lib/useDebounced";
 
@@ -17,6 +17,7 @@ const TYPES: { value: ItemType; label: string }[] = [
   { value: "word", label: "单词" },
   { value: "phrase", label: "词组" },
   { value: "sentence", label: "句子" },
+  { value: "grammar", label: "语法" },
 ];
 
 export default function CapturePage() {
@@ -24,6 +25,10 @@ export default function CapturePage() {
   const [entry, setEntry] = useState<DictionaryEntry | null>(null);
   const [note, setNote] = useState("");
   const [type, setType] = useState<ItemType>("word");
+  const [grammarExplanation, setGrammarExplanation] = useState("");
+  const [grammarExampleEn, setGrammarExampleEn] = useState("");
+  const [grammarExampleCn, setGrammarExampleCn] = useState("");
+  const [grammarTip, setGrammarTip] = useState("");
   const [goals, setGoals] = useState<StudyGoal[]>(["meaning"]);
   const [recent, setRecent] = useState<StudyItem[]>([]);
   const [message, setMessage] = useState("");
@@ -40,25 +45,36 @@ export default function CapturePage() {
   const debouncedInput = useDebounced(input, 120);
 
   useEffect(() => {
+    if (type === "grammar") return;
     const value = debouncedInput.trim();
     const exact = lookup(value);
     setEntry(exact);
     if (!exact) setType(detectType(value || "word"));
     else setType("word");
-  }, [debouncedInput]);
+  }, [debouncedInput, type]);
 
-  const suggestions = debouncedInput.trim() && !entry ? searchDictionary(debouncedInput, 5) : [];
+  const suggestions = type !== "grammar" && debouncedInput.trim() && !entry
+    ? searchDictionary(debouncedInput, 5)
+    : [];
 
   async function save(source: "manual" | "dictionary" | "clipboard" = "manual") {
     const text = input.trim();
     if (!text) return;
-    const item = entry ? itemFromEntry(entry, source, goals) : itemFromText(text, source, goals);
+    const item = type === "grammar"
+      ? itemFromGrammar(text, grammarExplanation, grammarExampleEn, grammarExampleCn, grammarTip, goals)
+      : entry
+        ? itemFromEntry(entry, source, goals)
+        : itemFromText(text, source, goals);
     item.note = note;
-    item.type = type;
+    if (type !== "grammar") item.type = type;
     await addItem(item, createCard());
     setInput("");
     setEntry(null);
     setNote("");
+    setGrammarExplanation("");
+    setGrammarExampleEn("");
+    setGrammarExampleCn("");
+    setGrammarTip("");
     setMessage(`已收下「${item.text}」`);
     await refreshRecent();
     if (messageTimer.current !== null) window.clearTimeout(messageTimer.current);
@@ -80,7 +96,24 @@ export default function CapturePage() {
         <h2 className="panel-title">随手记下</h2>
         <p className="panel-sub">输入英文即可，词库和例句会自动补上。不用选分类、不用填表。</p>
 
-        <label className="field-label">单词 / 词组 / 句子</label>
+        <div className="type-chips">
+          {TYPES.map((option) => (
+            <button
+              key={option.value}
+              className={`chip ${type === option.value ? "active" : ""}`}
+              onClick={() => {
+                setType(option.value);
+                setEntry(null);
+              }}
+            >
+              {option.label}
+            </button>
+          ))}
+        </div>
+
+        <label className="field-label">
+          {type === "grammar" ? "语法名称" : "单词 / 词组 / 句子"}
+        </label>
         <input
           className="big-input"
           value={input}
@@ -94,15 +127,58 @@ export default function CapturePage() {
               }
             }
           }}
-          placeholder="abandon / give up / It takes time."
+          placeholder={type === "grammar" ? "虚拟语气 / 现在完成时 / 定语从句" : "abandon / give up / It takes time."}
           autoComplete="off"
         />
 
-        <div className="input-row">
-          <button className="btn" onClick={() => void pasteFromClipboard()}>从剪贴板粘贴</button>
-          <button className="btn" onClick={() => speak(input || "hello")}>听发音</button>
-          <span style={{ fontSize: 12, color: "#9a978e" }}>回车直接保存</span>
-        </div>
+        {type === "grammar" ? (
+          <div className="grammar-fields">
+            <label className="field-label">语法解释</label>
+            <textarea
+              className="note-input"
+              value={grammarExplanation}
+              onChange={(e) => setGrammarExplanation(e.target.value)}
+              placeholder="说明这个语法的规则、用法、什么时候用……"
+              rows={3}
+            />
+            <div className="grammar-example-row">
+              <div>
+                <label className="field-label">例句（英文）</label>
+                <textarea
+                  className="note-input"
+                  value={grammarExampleEn}
+                  onChange={(e) => setGrammarExampleEn(e.target.value)}
+                  placeholder="If I were you, I would take the chance."
+                  rows={2}
+                />
+              </div>
+              <div>
+                <label className="field-label">例句（中文）</label>
+                <textarea
+                  className="note-input"
+                  value={grammarExampleCn}
+                  onChange={(e) => setGrammarExampleCn(e.target.value)}
+                  placeholder="如果我是你，我会抓住这个机会。"
+                  rows={2}
+                />
+              </div>
+            </div>
+            <label className="field-label">用法提示（可选）</label>
+            <input
+              className="big-input"
+              value={grammarTip}
+              onChange={(e) => setGrammarTip(e.target.value)}
+              placeholder="常见错误、易混点……"
+              autoComplete="off"
+            />
+          </div>
+        ) : (
+          <div className="input-row">
+            <button className="btn" onClick={() => void pasteFromClipboard()}>从剪贴板粘贴</button>
+            <button className="btn" onClick={() => speak(input || "hello")}>听发音</button>
+            <span style={{ fontSize: 12, color: "#9a978e" }}>回车直接保存</span>
+          </div>
+        )}
 
         {suggestions.length > 0 && (
           <div className="suggestions">
@@ -153,28 +229,18 @@ export default function CapturePage() {
           </div>
         </div>
 
-        <div className="type-chips">
-          {TYPES.map((option) => (
-            <button
-              key={option.value}
-              className={`chip ${type === option.value ? "active" : ""}`}
-              onClick={() => setType(option.value)}
-            >
-              {option.label}
-            </button>
-          ))}
-        </div>
-
-        <textarea
-          className="note-input"
-          value={note}
-          onChange={(event) => setNote(event.target.value)}
-          placeholder="备注（可选）：在哪儿看到的、为什么记它……"
-        />
+        {type !== "grammar" && (
+          <textarea
+            className="note-input"
+            value={note}
+            onChange={(event) => setNote(event.target.value)}
+            placeholder="备注（可选）：在哪儿看到的、为什么记它……"
+          />
+        )}
 
         <div className="input-row">
           <button className="btn primary" disabled={!input.trim()} onClick={() => void save()}>
-            加入生词本
+            {type === "grammar" ? "收下这条语法" : "加入生词本"}
           </button>
           {message && <span style={{ fontSize: 13, color: "#2f6f5e" }}>{message}</span>}
           {!isDictionaryReady() && <span style={{ fontSize: 12, color: "#9a978e" }}>词库加载中…</span>}
@@ -192,7 +258,7 @@ export default function CapturePage() {
           recent.map((item) => (
             <div className="item-row" key={item.id}>
               <div className="item-main">
-                <strong>{item.text}</strong> <span className="goal-tag">{goalSummary(item)}</span>
+                <strong>{item.text}</strong> <span className="goal-tag">{item.type === "grammar" ? "语法" : goalSummary(item)}</span>
                 <p>{item.translation || item.note || "暂无释义"}</p>
               </div>
               <div className="item-actions">

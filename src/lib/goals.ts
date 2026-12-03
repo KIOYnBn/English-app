@@ -28,6 +28,8 @@ export function activeGoal(item: StudyItem, state?: StudyState): StudyGoal {
 }
 
 export function recommendedMode(item: StudyItem, state?: StudyState): ReviewMode {
+  // 语法条目用「看解释回忆名称」的正向模式，不做打字/填空。
+  if (item.type === "grammar") return "forward";
   const goal = activeGoal(item, state);
   if (goal === "pronunciation") return "listening";
   if (goal === "usage") return buildCloze(item) ? "cloze" : "typing";

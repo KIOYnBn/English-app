@@ -71,16 +71,19 @@ export function loadDictionary(): Promise<void> {
     wordList = [];
 
     for (const [word, phonetic, translation] of core.words) {
+      // 词库里 words 用原词（如 June），但 examples/rich 用小写键（june），
+      // 统一按小写建索引，保证任意大小写输入都能命中。
+      const key = word.toLowerCase();
       const entry: DictionaryEntry = {
         word,
         phonetic,
         translation,
-        example: core.examples[word],
-        rich: core.rich[word],
+        example: core.examples[key] ?? core.examples[word],
+        rich: core.rich[key] ?? core.rich[word],
       };
-      byWord.set(word, entry);
+      byWord.set(key, entry);
       wordList.push(word);
-      const first = word[0] ?? "";
+      const first = key[0] ?? "";
       const bucket = byFirstLetter.get(first);
       if (bucket) bucket.push(entry);
       else byFirstLetter.set(first, [entry]);
@@ -139,8 +142,9 @@ export function searchDictionary(query: string, limit = 8): DictionaryEntry[] {
   const bucket = byFirstLetter.get(q[0] ?? "") ?? [];
   for (const entry of bucket) {
     if (results.length >= limit) break;
-    if (entry.word === q) continue;
-    if (entry.word.startsWith(q) || entry.word.includes(q)) results.push(entry);
+    const lower = entry.word.toLowerCase();
+    if (lower === q) continue;
+    if (lower.startsWith(q) || lower.includes(q)) results.push(entry);
   }
   return results;
 }

@@ -31,10 +31,24 @@ export default function DiscoverPage() {
   // 起点词严格来自生词本；关联词可临时查词发散，但入口只有已有词。
   function selectWord(word: string) {
     const next = lookup(word);
-    if (!next) return;
-    setSelected(word);
-    setEntry(next);
-    setRelated(getRelated(next.word));
+    if (next) {
+      setSelected(word);
+      setEntry(next);
+      setRelated(getRelated(next.word));
+      return;
+    }
+    // 语法等词库里没有的记录，直接从生词本的数据展示。
+    const saved = items.find((item) => item.text.toLowerCase() === word.toLowerCase());
+    if (saved) {
+      setSelected(word);
+      setEntry({
+        word: saved.text,
+        phonetic: saved.phonetic,
+        translation: saved.translation,
+        example: saved.exampleEn ? [saved.exampleEn, saved.exampleCn] : undefined,
+      });
+      setRelated(EMPTY_RELATED);
+    }
   }
 
   useEffect(() => {

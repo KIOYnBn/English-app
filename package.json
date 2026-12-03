@@ -1,7 +1,7 @@
 {
   "name": "shici-notebook",
   "private": true,
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "拾词 · 离线英语积累本",
   "author": "拾词",
   "main": "electron/main.cjs",

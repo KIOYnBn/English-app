@@ -28,6 +28,30 @@ export function itemFromEntry(
   };
 }
 
+// 语法记录：text=语法名称，translation=解释，exampleEn/Cn=例句，tip=用法提示。
+export function itemFromGrammar(
+  name: string,
+  explanation: string,
+  exampleEn: string,
+  exampleCn: string,
+  tip: string,
+  goals: StudyGoal[] = ["usage"],
+): StudyItem {
+  return {
+    text: name.trim(),
+    type: "grammar",
+    goals: goals.length ? goals : ["usage"],
+    note: "",
+    phonetic: "",
+    translation: explanation.trim(),
+    exampleEn: exampleEn.trim(),
+    exampleCn: exampleCn.trim(),
+    tip: tip.trim(),
+    createdAt: Date.now(),
+    source: "manual",
+  };
+}
+
 export function itemFromText(
   text: string,
   source: ItemSource = "manual",

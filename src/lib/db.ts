@@ -1,7 +1,7 @@
 import { openDB, type IDBPDatabase } from "idb";
 import type { Card } from "ts-fsrs";
 
-export type ItemType = "word" | "phrase" | "sentence";
+export type ItemType = "word" | "phrase" | "sentence" | "grammar";
 export type ItemSource = "manual" | "dictionary" | "clipboard";
 export type StudyGoal = "meaning" | "pronunciation" | "usage";
 

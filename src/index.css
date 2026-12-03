@@ -490,6 +490,20 @@ button { cursor: pointer; }
 
 .word-tag:hover { border-color: #2f6f5e; color: #2f6f5e; }
 
+.grammar-fields { margin-top: 6px; }
+
+.grammar-fields .field-label { margin-top: 12px; }
+
+.grammar-example-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
+@media (max-width: 720px) {
+  .grammar-example-row { grid-template-columns: 1fr; }
+}
+
 .notebook-strip {
   display: flex;
   flex-wrap: wrap;
