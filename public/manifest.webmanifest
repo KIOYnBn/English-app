@@ -1,0 +1,17 @@
+{
+  "name": "拾词 · 离线英语积累本",
+  "short_name": "拾词",
+  "description": "随手记下，到期再见。完全离线的英语积累本。",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f7f6f2",
+  "theme_color": "#f7f6f2",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

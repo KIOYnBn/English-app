@@ -1,0 +1,8 @@
+{
+  "appId": "com.shici.notebook",
+  "appName": "拾词",
+  "webDir": "dist",
+  "android": {
+    "allowMixedContent": false
+  }
+}
