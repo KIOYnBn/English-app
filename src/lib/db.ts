@@ -167,7 +167,7 @@ export async function aggregateStats(): Promise<AggregateStats> {
         const state = cursor.value as StudyState;
         if (new Date(state.card.due).getTime() <= now) stats.due++;
         if (state.card.state === 0) stats.newCount++;
-        else if (state.card.stability >= 21) stats.mastered++;
+        else if (state.card.state === 2 && state.card.stability >= 21) stats.mastered++;
         else stats.learning++;
         cursor = await cursor.continue();
       }
@@ -198,13 +198,34 @@ export async function exportData(): Promise<{ items: StudyItem[]; states: StudyS
 
 export async function importData(payload: {
   items: StudyItem[];
-  states: StudyState[];
-  logs: ReviewLog[];
+  states?: StudyState[];
+  logs?: ReviewLog[];
 }): Promise<void> {
   const database = await db();
+  const oldItems = Array.isArray(payload.items) ? payload.items : [];
+  const oldStates = Array.isArray(payload.states) ? payload.states : [];
+  const oldLogs = Array.isArray(payload.logs) ? payload.logs : [];
+
   const tx = database.transaction(["items", "states", "logs"], "readwrite");
-  for (const item of payload.items) await tx.objectStore("items").put(item);
-  for (const state of payload.states) await tx.objectStore("states").put(state);
-  for (const log of payload.logs) await tx.objectStore("logs").put(log);
+  await Promise.all([tx.objectStore("items").clear(), tx.objectStore("states").clear(), tx.objectStore("logs").clear()]);
+
+  // 旧条目可能没有 id：写入后重映射 id，保证 states/logs 关联不丢。
+  const idMap = new Map<number, number>();
+  for (const item of oldItems) {
+    const oldId = item.id;
+    const copy: StudyItem = { ...item, createdAt: item.createdAt ?? Date.now(), type: item.type ?? "word", goals: item.goals ?? ["meaning"] };
+    delete copy.id;
+    const newId = await tx.objectStore("items").add(copy) as number;
+    if (typeof oldId === "number") idMap.set(oldId, newId);
+  }
+  for (const state of oldStates) {
+    const newItemId = idMap.get(state.itemId) ?? state.itemId;
+    await tx.objectStore("states").put({ ...state, itemId: newItemId });
+  }
+  for (const log of oldLogs) {
+    const newItemId = idMap.get(log.itemId) ?? log.itemId;
+    const { id: _old, ...rest } = log;
+    await tx.objectStore("logs").add({ ...rest, itemId: newItemId });
+  }
   await tx.done;
 }

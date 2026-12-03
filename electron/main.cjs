@@ -46,18 +46,18 @@ protocol.registerSchemesAsPrivileged([
   },
 ]);
 
-function httpGet(url, redirects = 0) {
+function httpGet(url, redirects = 0, isDownload = false) {
   return new Promise((resolve, reject) => {
     if (redirects > 5) return reject(new Error('重定向次数过多'));
     https.get(url, {
       headers: {
         'User-Agent': 'Shici-Updater',
-        Accept: 'application/vnd.github+json',
+        Accept: isDownload ? 'application/octet-stream' : 'application/vnd.github+json',
       },
     }, (res) => {
       if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
         res.resume();
-        return resolve(httpGet(res.headers.location, redirects + 1));
+        return resolve(httpGet(res.headers.location, redirects + 1, isDownload));
       }
       if (res.statusCode !== 200) {
         res.resume();
@@ -87,33 +87,90 @@ function compareVersion(a, b) {
   return 0;
 }
 
-function readZipEntries(zipPath) {
+// 注意：yauzl 的 lazyEntries 在读完所有条目触发 end 时会自动关闭 zipFile，
+// 此后 openReadStream 会报 "closed"。所以解压必须在遍历条目的过程中同步进行。
+function extractZip(zipPath, destRoot, onEntry) {
   return new Promise((resolve, reject) => {
     openZip(zipPath, { lazyEntries: true }, (err, zipFile) => {
       if (err) return reject(err);
-      const entries = [];
-      zipFile.readEntry();
-      zipFile.on('entry', (entry) => { entries.push(entry); zipFile.readEntry(); });
-      zipFile.on('end', () => resolve({ zipFile, entries }));
-      zipFile.on('error', reject);
+      const root = path.resolve(destRoot);
+      let settled = false;
+      const fail = (e) => {
+        if (settled) return;
+        settled = true;
+        try { zipFile.close(); } catch { /* 已关闭 */ }
+        reject(e);
+      };
+      const next = () => {
+        if (settled) return;
+        try { zipFile.readEntry(); } catch (e) { fail(e); }
+      };
+      zipFile.on('entry', (entry) => {
+        const target = path.resolve(root, entry.fileName);
+        if (target !== root && !target.startsWith(root + path.sep)) return fail(new Error('非法路径'));
+        if (/\/$/.test(entry.fileName)) {
+          fs.mkdir(target, { recursive: true }, (e) => { if (e) fail(e); else next(); });
+          return;
+        }
+        zipFile.openReadStream(entry, (e, stream) => {
+          if (e) return fail(e);
+          stream.on('error', fail);
+          fs.mkdir(path.dirname(target), { recursive: true }, (mkErr) => {
+            if (mkErr) { stream.destroy(); return fail(mkErr); }
+            pipelineAsync(stream, fs.createWriteStream(target))
+              .then(() => {
+                // UI 回调不能影响解压流程（窗口关闭时 sender 可能已销毁）。
+                if (onEntry) { try { onEntry(entry); } catch { /* 忽略 UI 回调异常 */ } }
+                next();
+              })
+              .catch(fail);
+          });
+        });
+      });
+      zipFile.on('end', () => {
+        if (!settled) { settled = true; resolve(); }
+      });
+      zipFile.on('error', fail);
+      next();
     });
   });
 }
 
-function extractEntry(zipFile, entry, destRoot) {
+// 只读 manifest.json，不解压其他文件。
+function readManifest(zipPath) {
   return new Promise((resolve, reject) => {
-    const target = path.resolve(destRoot, entry.fileName);
-    if (!target.startsWith(path.resolve(destRoot))) return reject(new Error('非法路径'));
-    if (/\/$/.test(entry.fileName)) {
-      fs.mkdir(target, { recursive: true }, () => resolve());
-      return;
-    }
-    zipFile.openReadStream(entry, (err, stream) => {
+    openZip(zipPath, { lazyEntries: true }, (err, zipFile) => {
       if (err) return reject(err);
-      fs.mkdir(path.dirname(target), { recursive: true }, (mkErr) => {
-        if (mkErr) return reject(mkErr);
-        pipelineAsync(stream, fs.createWriteStream(target)).then(resolve, reject);
+      let found = false;
+      let settled = false;
+      const fail = (e) => {
+        if (settled) return;
+        settled = true;
+        try { zipFile.close(); } catch { /* 已关闭 */ }
+        reject(e);
+      };
+      const next = () => { if (!settled) { try { zipFile.readEntry(); } catch (e) { fail(e); } } };
+      zipFile.on('entry', (entry) => {
+        if (entry.fileName !== 'manifest.json') { next(); return; }
+        found = true;
+        zipFile.openReadStream(entry, (e, stream) => {
+          if (e) return fail(e);
+          stream.on('error', fail);
+          let data = '';
+          stream.on('data', (chunk) => { data += chunk; });
+          stream.on('end', () => {
+            if (settled) return;
+            settled = true;
+            try { zipFile.close(); } catch { /* 已关闭 */ }
+            try { resolve(JSON.parse(data)); } catch (parseErr) { reject(parseErr); }
+          });
+        });
       });
+      zipFile.on('end', () => {
+        if (!settled && !found) { settled = true; try { zipFile.close(); } catch { /* 已关闭 */ } reject(new Error('更新包缺少 manifest.json')); }
+      });
+      zipFile.on('error', fail);
+      next();
     });
   });
 }
@@ -132,22 +189,7 @@ function copyDir(src, dest) {
 
 async function inspectUpdate(zipPath) {
   if (!fs.existsSync(zipPath)) throw new Error('找不到更新包');
-  const { zipFile, entries } = await readZipEntries(zipPath);
-  const manifestEntry = entries.find((e) => e.fileName === 'manifest.json');
-  if (!manifestEntry) {
-    zipFile.close();
-    throw new Error('更新包缺少 manifest.json');
-  }
-  const manifest = await new Promise((resolve, reject) => {
-    zipFile.openReadStream(manifestEntry, (err, stream) => {
-      if (err) return reject(err);
-      let data = '';
-      stream.on('data', (chunk) => { data += chunk; });
-      stream.on('end', () => { try { resolve(JSON.parse(data)); } catch (e) { reject(e); } });
-      stream.on('error', reject);
-    });
-  });
-  zipFile.close();
+  const manifest = await readManifest(zipPath);
   const currentVersion = require('../package.json').version;
   return {
     currentVersion,
@@ -173,7 +215,14 @@ async function checkGithubUpdate() {
     return { ok: true, data: { currentVersion, noRelease: true } };
   }
   const newVersion = String(release.tag_name).replace(/^v/i, '');
-  const asset = (release.assets || []).find((a) => a.name.toLowerCase().endsWith(UPDATE_SOURCE.assetSuffix));
+  // 只认「名字里带 -v数字.数字.数字.zip」的更新包，排除免安装版/安装包；
+  // 兼容中文名被上传编码破坏的情况（如 -.-v1.2.0.zip）。
+  const asset = (release.assets || [])
+    .filter((a) => /-v\d+\.\d+\.\d+\.zip$/i.test(a.name) && !/免安装|setup/i.test(a.name))
+    .sort((a, b) => compareVersion(
+      (a.name.match(/v(\d+\.\d+\.\d+)/i) || [])[1] || '0',
+      (b.name.match(/v(\d+\.\d+\.\d+)/i) || [])[1] || '0',
+    ))[0];
   return {
     ok: true,
     data: {
@@ -191,20 +240,32 @@ async function checkGithubUpdate() {
 
 async function downloadUpdate(url, onProgress) {
   const dest = path.join(os.tmpdir(), `shici-update-${Date.now()}.zip`);
-  const res = await httpGet(url);
-  const total = Number(res.headers['content-length'] || 0);
+  const res = await httpGet(url, 0, true);
+  const headerLength = Number(res.headers['content-length'] || 0);
   let received = 0;
+  let lastReport = 0;
   const chunks = [];
   for await (const chunk of res) {
     chunks.push(chunk);
     received += chunk.length;
-    if (total && onProgress) onProgress(Math.round((received / total) * 100));
+    const now = Date.now();
+    // 节流：避免每个数据块都发 IPC，拖慢下载。
+    if (onProgress && now - lastReport > 120) {
+      lastReport = now;
+      if (headerLength > 0) {
+        onProgress({ percent: Math.min(99, Math.round((received / headerLength) * 100)), bytes: received });
+      } else {
+        // GitHub 下载常是 chunked，没有 content-length：显示已下载字节数。
+        onProgress({ percent: 0, bytes: received });
+      }
+    }
   }
+  if (onProgress) onProgress({ percent: 100, bytes: received });
   fs.writeFileSync(dest, Buffer.concat(chunks));
   return dest;
 }
 
-async function applyUpdate(zipPath) {
+async function applyUpdate(zipPath, onExtractProgress) {
   const exeDir = path.dirname(app.getPath('exe'));
   const parentDir = path.dirname(exeDir);
   const info = await inspectUpdate(zipPath);
@@ -215,12 +276,9 @@ async function applyUpdate(zipPath) {
   if (fs.existsSync(staging)) fs.rmSync(staging, { recursive: true, force: true });
   fs.mkdirSync(staging, { recursive: true });
 
-  const { zipFile, entries } = await readZipEntries(zipPath);
-  for (const entry of entries) {
-    if (entry.fileName === 'manifest.json') continue;
-    await extractEntry(zipFile, entry, staging);
-  }
-  zipFile.close();
+  await extractZip(zipPath, staging, (entry) => {
+    if (onExtractProgress) onExtractProgress(entry.fileName);
+  });
 
   // 把当前数据目录复制进新版本，保证学习记录不丢。
   const currentData = path.join(exeDir, 'data');
@@ -229,7 +287,10 @@ async function applyUpdate(zipPath) {
   const newExe = path.join(staging, path.basename(app.getPath('exe')));
   if (!fs.existsSync(newExe)) throw new Error('更新包缺少主程序');
 
+  // 版本号来自包内 manifest，必须是纯数字点分格式，防止路径遍历。
+  if (!/^\d+(\.\d+)*$/.test(info.newVersion)) throw new Error('更新包版本号非法');
   const finalDir = path.join(parentDir, `拾词-v${info.newVersion}`);
+  if (path.dirname(finalDir) !== parentDir) throw new Error('更新目标路径非法');
   if (fs.existsSync(finalDir)) fs.rmSync(finalDir, { recursive: true, force: true });
   fs.renameSync(staging, finalDir);
 
@@ -247,12 +308,8 @@ function cleanupOldVersion(oldDir) {
     const currentDir = path.dirname(app.getPath('exe'));
     const resolved = path.resolve(oldDir);
     const parent = path.dirname(currentDir);
-    if (!resolved || resolved === currentDir) return false;
-    // 只允许删除与当前版本平级、且同名的旧版本目录，避免误删其他数据。
-    if (path.dirname(resolved) !== parent) return false;
-    if (!/^拾词(-v[\d.]+)?$/.test(path.basename(resolved))) return false;
-    if (fs.existsSync(resolved)) fs.rmSync(resolved, { recursive: true, force: true });
 
+    // 快捷方式必须先更新（不受目录删除是否成功影响），否则安装包用户点快捷方式仍进旧版。
     const exe = app.getPath('exe');
     const appName = '拾词';
     const desktop = app.getPath('desktop');
@@ -262,6 +319,13 @@ function cleanupOldVersion(oldDir) {
         try { shell.writeShortcutLink(lnk, 'update', { target: exe, icon: exe, iconIndex: 0 }); } catch { /* 忽略快捷方式更新失败 */ }
       }
     }
+
+    if (!resolved || resolved === currentDir) return false;
+    // 只允许删除与当前版本平级、且是已知旧版本目录名，避免误删其他数据。
+    // 兼容安装版目录 ShiciNotebook 和绿色版 拾词 / 拾词-v数字.数字.数字。
+    if (path.dirname(resolved) !== parent) return false;
+    if (!/^(拾词(?:-v\d+(?:\.\d+)*)?|ShiciNotebook)$/.test(path.basename(resolved))) return false;
+    if (fs.existsSync(resolved)) fs.rmSync(resolved, { recursive: true, force: true });
     return true;
   } catch (error) {
     console.error('清理旧版本失败', error);
@@ -276,13 +340,13 @@ if (!gotLock) {
   let mainWindow = null;
 
   function registerLocalProtocol() {
-    const root = path.join(__dirname, '..', 'dist');
+    const root = path.resolve(__dirname, '..', 'dist');
     protocol.registerFileProtocol(SCHEME, (request, callback) => {
       const raw = request.url.slice(ROOT_URL.length).split('?')[0];
       let decoded;
       try { decoded = decodeURIComponent(raw); } catch { decoded = raw; }
       let filePath = path.resolve(root, decoded || 'index.html');
-      if (!filePath.startsWith(root)) filePath = path.join(root, 'index.html');
+      if (filePath !== root && !filePath.startsWith(root + path.sep)) filePath = path.join(root, 'index.html');
       if (!fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
         filePath = path.join(root, 'index.html');
       }
@@ -328,23 +392,35 @@ if (!gotLock) {
   });
 
   ipcMain.handle('download-update', async (event, downloadUrl) => {
+    let zipPath = null;
     try {
-      const zipPath = await downloadUpdate(downloadUrl, (percent) => {
-        event.sender.send('download-progress', percent);
+      zipPath = await downloadUpdate(downloadUrl, (progress) => {
+        event.sender.send('download-progress', progress);
       });
-      const result = await applyUpdate(zipPath);
-      try { fs.unlinkSync(zipPath); } catch { /* 临时文件删不掉不影响更新 */ }
-      return { ok: true, data: result };
+      event.sender.send('download-progress', { percent: 100, stage: 'extracting' });
+      return { ok: true, data: await applyUpdate(zipPath, (fileName) => {
+        event.sender.send('download-progress', { percent: 100, stage: 'extracting', fileName });
+      }) };
     } catch (error) {
       return { ok: false, error: String(error.message || error) };
+    } finally {
+      // 无论成功失败都清理临时包，避免残留占用磁盘。
+      if (zipPath) { try { fs.unlinkSync(zipPath); } catch { /* 忽略 */ } }
     }
   });
 
   ipcMain.handle('launch-version', async (_event, newExe, oldDir) => {
     const { spawn } = require('child_process');
+    if (!fs.existsSync(newExe)) return { ok: false, error: '新版本程序不存在' };
     const args = oldDir ? [`--cleanup-old=${oldDir}`] : [];
-    spawn(newExe, args, { detached: true, stdio: 'ignore' }).unref();
-    app.exit(0);
+    try {
+      const child = spawn(newExe, args, { detached: true, stdio: 'ignore' });
+      child.on('error', () => { /* 启动失败不退出当前程序 */ });
+      child.unref();
+      app.exit(0);
+    } catch (error) {
+      return { ok: false, error: String(error.message || error) };
+    }
   });
 
   app.on('second-instance', () => {

@@ -89,29 +89,33 @@ export function loadDictionary(): Promise<void> {
       else byFirstLetter.set(first, [entry]);
     }
 
+    // 关联索引同样按小写建键，与 getRelated 的 normalize 查询保持一致。
     for (const group of rel.resemble) {
       for (const word of group.words) {
-        const list = resembleIndex.get(word) ?? [];
+        const key = word.toLowerCase();
+        const list = resembleIndex.get(key) ?? [];
         list.push(group);
-        resembleIndex.set(word, list);
+        resembleIndex.set(key, list);
       }
     }
 
     for (const family of rel.families) {
       for (const word of family) {
-        const list = familyIndex.get(word) ?? [];
+        const key = word.toLowerCase();
+        const list = familyIndex.get(key) ?? [];
         for (const other of family) {
           if (other !== word && !list.includes(other)) list.push(other);
         }
-        familyIndex.set(word, list);
+        familyIndex.set(key, list);
       }
     }
 
     for (const [root, info] of Object.entries(rel.roots)) {
       for (const word of info.words) {
-        const list = rootIndex.get(word) ?? [];
+        const key = word.toLowerCase();
+        const list = rootIndex.get(key) ?? [];
         list.push({ root, ...info });
-        rootIndex.set(word, list);
+        rootIndex.set(key, list);
       }
     }
 
@@ -126,6 +130,11 @@ export function isDictionaryReady(): boolean {
 }
 
 export function lookup(raw: string): DictionaryEntry | null {
+  const trimmed = raw.trim().toLowerCase();
+  if (!trimmed || trimmed.includes(" ")) return null;
+  // 先按原词（含尾标点）精确查，兼容 Mr. / i.e. / etc. 这类词条。
+  const direct = byWord.get(trimmed);
+  if (direct) return direct;
   const word = normalize(raw);
   if (!word || word.includes(" ")) return null;
   return byWord.get(word) ?? null;

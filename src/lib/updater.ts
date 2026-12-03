@@ -17,12 +17,19 @@ export interface ApplyResult {
   oldDir: string;
 }
 
+export interface DownloadProgress {
+  percent: number;
+  bytes?: number;
+  stage?: 'downloading' | 'extracting';
+  fileName?: string;
+}
+
 interface UpdaterBridge {
   getVersion: () => Promise<string>;
   check: () => Promise<{ ok: boolean; data?: GithubUpdateInfo; error?: string }>;
   downloadAndInstall: (
     url: string,
-    onProgress?: (percent: number) => void,
+    onProgress?: (progress: DownloadProgress) => void,
   ) => Promise<{ ok: boolean; data?: ApplyResult; error?: string }>;
   launch: (exe: string, oldDir: string) => Promise<void>;
 }

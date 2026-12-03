@@ -490,6 +490,26 @@ button { cursor: pointer; }
 
 .word-tag:hover { border-color: #2f6f5e; color: #2f6f5e; }
 
+.custom-block { margin-top: 14px; }
+
+.custom-toggle {
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px dashed #c8c4b8;
+  border-radius: 8px;
+  background: transparent;
+  color: #7a786f;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.custom-toggle:hover { border-color: #9a978e; color: #4a4842; }
+
+.custom-fields { margin-top: 4px; }
+
+.custom-fields .field-label { margin-top: 12px; }
+
 .grammar-fields { margin-top: 6px; }
 
 .grammar-fields .field-label { margin-top: 12px; }

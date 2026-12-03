@@ -29,10 +29,17 @@ export default function CapturePage() {
   const [grammarExampleEn, setGrammarExampleEn] = useState("");
   const [grammarExampleCn, setGrammarExampleCn] = useState("");
   const [grammarTip, setGrammarTip] = useState("");
+  const [customOpen, setCustomOpen] = useState(false);
+  const [customMeaning, setCustomMeaning] = useState("");
+  const [customPhonetic, setCustomPhonetic] = useState("");
+  const [customExampleEn, setCustomExampleEn] = useState("");
+  const [customExampleCn, setCustomExampleCn] = useState("");
   const [goals, setGoals] = useState<StudyGoal[]>(["meaning"]);
   const [recent, setRecent] = useState<StudyItem[]>([]);
   const [message, setMessage] = useState("");
   const messageTimer = useRef<number | null>(null);
+  const prefilledFor = useRef<string>("");
+  const typeTouched = useRef(false);
 
   useEffect(() => () => { if (messageTimer.current !== null) window.clearTimeout(messageTimer.current); }, []);
 
@@ -49,9 +56,20 @@ export default function CapturePage() {
     const value = debouncedInput.trim();
     const exact = lookup(value);
     setEntry(exact);
-    if (!exact) setType(detectType(value || "word"));
-    else setType("word");
-  }, [debouncedInput, type]);
+
+    // 用户没手动选过类型时，才按词典/文本自动判断。
+    if (!typeTouched.current) setType(exact ? "word" : detectType(value || "word"));
+
+    // 词条变化时重置预填字段；用户手改过的内容不覆盖。
+    const key = exact ? `dict:${exact.word}` : `text:${value}`;
+    if (key !== prefilledFor.current) {
+      prefilledFor.current = key;
+      setCustomMeaning(exact ? exact.translation || exact.rich?.en || "" : "");
+      setCustomPhonetic(exact ? exact.phonetic || exact.rich?.us || "" : "");
+      setCustomExampleEn(exact ? exact.example?.[0] || exact.rich?.ex_en || "" : "");
+      setCustomExampleCn(exact ? exact.example?.[1] || exact.rich?.ex_cn || "" : "");
+    }
+  }, [debouncedInput]);
 
   const suggestions = type !== "grammar" && debouncedInput.trim() && !entry
     ? searchDictionary(debouncedInput, 5)
@@ -61,12 +79,19 @@ export default function CapturePage() {
     const text = input.trim();
     if (!text) return;
     const item = type === "grammar"
-      ? itemFromGrammar(text, grammarExplanation, grammarExampleEn, grammarExampleCn, grammarTip, goals)
+      ? itemFromGrammar(text, grammarExplanation, grammarExampleEn, grammarExampleCn, grammarTip)
       : entry
         ? itemFromEntry(entry, source, goals)
         : itemFromText(text, source, goals);
+    // 手动填写的内容优先，覆盖词典预填或空值。
+    if (type !== "grammar") {
+      if (customMeaning.trim()) item.translation = customMeaning.trim();
+      if (customPhonetic.trim()) item.phonetic = customPhonetic.trim();
+      if (customExampleEn.trim()) item.exampleEn = customExampleEn.trim();
+      if (customExampleCn.trim()) item.exampleCn = customExampleCn.trim();
+      item.type = type;
+    }
     item.note = note;
-    if (type !== "grammar") item.type = type;
     await addItem(item, createCard());
     setInput("");
     setEntry(null);
@@ -75,6 +100,12 @@ export default function CapturePage() {
     setGrammarExampleEn("");
     setGrammarExampleCn("");
     setGrammarTip("");
+    setCustomMeaning("");
+    setCustomPhonetic("");
+    setCustomExampleEn("");
+    setCustomExampleCn("");
+    prefilledFor.current = "";
+    typeTouched.current = false;
     setMessage(`已收下「${item.text}」`);
     await refreshRecent();
     if (messageTimer.current !== null) window.clearTimeout(messageTimer.current);
@@ -94,7 +125,7 @@ export default function CapturePage() {
     <>
       <section className="panel">
         <h2 className="panel-title">随手记下</h2>
-        <p className="panel-sub">输入英文即可，词库和例句会自动补上。不用选分类、不用填表。</p>
+        <p className="panel-sub">输入英文即可，词库和例句会自动补上；词典里没有的词，可以点「自己填含义」手动记录。</p>
 
         <div className="type-chips">
           {TYPES.map((option) => (
@@ -102,8 +133,11 @@ export default function CapturePage() {
               key={option.value}
               className={`chip ${type === option.value ? "active" : ""}`}
               onClick={() => {
+                typeTouched.current = true;
                 setType(option.value);
                 setEntry(null);
+                // 语法条目默认目标是「用法」，语义才正确。
+                if (option.value === "grammar") setGoals(["usage"]);
               }}
             >
               {option.label}
@@ -208,6 +242,60 @@ export default function CapturePage() {
               </div>
             )}
             {entry.rich?.tip && <div className="example"><span>{entry.rich.tip}</span></div>}
+          </div>
+        )}
+
+        {type !== "grammar" && (
+          <div className="custom-block">
+            <button className="custom-toggle" onClick={() => setCustomOpen(!customOpen)}>
+              {customOpen ? "收起自定义内容" : "词典里没有？自己填含义 / 音标 / 例句"}
+            </button>
+            {customOpen && (
+              <div className="custom-fields">
+                <label className="field-label">含义（必填，词典查不到时靠它复习）</label>
+                <textarea
+                  className="note-input"
+                  value={customMeaning}
+                  onChange={(e) => setCustomMeaning(e.target.value)}
+                  placeholder="比如：n. 一种罕见的蕨类植物"
+                  rows={2}
+                />
+                <div className="grammar-example-row">
+                  <div>
+                    <label className="field-label">音标（可选）</label>
+                    <input
+                      className="big-input"
+                      value={customPhonetic}
+                      onChange={(e) => setCustomPhonetic(e.target.value)}
+                      placeholder="/ˌɛksˈtɛntʃu/"
+                      autoComplete="off"
+                    />
+                  </div>
+                </div>
+                <div className="grammar-example-row">
+                  <div>
+                    <label className="field-label">例句（英文，可选）</label>
+                    <textarea
+                      className="note-input"
+                      value={customExampleEn}
+                      onChange={(e) => setCustomExampleEn(e.target.value)}
+                      placeholder="The species was first described in 1990."
+                      rows={2}
+                    />
+                  </div>
+                  <div>
+                    <label className="field-label">例句（中文，可选）</label>
+                    <textarea
+                      className="note-input"
+                      value={customExampleCn}
+                      onChange={(e) => setCustomExampleCn(e.target.value)}
+                      placeholder="这个物种于 1990 年首次被描述。"
+                      rows={2}
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
         )}
 

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { desktopUpdater, type ApplyResult, type GithubUpdateInfo } from "../lib/updater";
+import { desktopUpdater, type ApplyResult, type DownloadProgress, type GithubUpdateInfo } from "../lib/updater";
 
 type Phase = "idle" | "checking" | "found" | "downloading" | "done" | "error";
 
@@ -9,7 +9,7 @@ export default function UpdatePanel() {
   const [phase, setPhase] = useState<Phase>("idle");
   const [info, setInfo] = useState<GithubUpdateInfo | null>(null);
   const [result, setResult] = useState<ApplyResult | null>(null);
-  const [progress, setProgress] = useState(0);
+  const [progress, setProgress] = useState<DownloadProgress>({ percent: 0 });
   const [error, setError] = useState("");
 
   useEffect(() => {
@@ -22,39 +22,50 @@ export default function UpdatePanel() {
     if (!updater) return;
     setError("");
     setPhase("checking");
-    const response = await updater.check();
-    if (!response.ok || !response.data) {
-      setError(response.error ?? "检查更新失败");
+    try {
+      const response = await updater.check();
+      if (!response.ok || !response.data) {
+        if (!silent) setError(response.error ?? "检查更新失败");
+        setPhase(silent ? "idle" : "error");
+        return;
+      }
+      const data = response.data;
+      if ((data as { noRelease?: boolean }).noRelease) {
+        if (!silent) setError("仓库还没有发布版本，等发布第一个 Release 后就能检查更新了。");
+        setPhase(silent ? "idle" : "error");
+        return;
+      }
+      if (!data.canUpdate) {
+        setPhase("idle");
+        return;
+      }
+      setInfo(data);
+      setResult(null);
+      setPhase("found");
+    } catch (e) {
+      if (!silent) setError(String(e instanceof Error ? e.message : e));
       setPhase(silent ? "idle" : "error");
-      return;
     }
-    const data = response.data;
-    if ((data as { noRelease?: boolean }).noRelease) {
-      setError("仓库还没有发布版本。你用的是开发版，等发布第一个 Release 后就能检查更新了。");
-      setPhase(silent ? "idle" : "error");
-      return;
-    }
-    if (!data.canUpdate) {
-      setPhase("idle");
-      return;
-    }
-    setInfo(data);
-    setPhase("found");
   }
 
   async function installUpdate() {
     if (!updater || !info?.downloadUrl) return;
     setError("");
     setPhase("downloading");
-    setProgress(0);
-    const response = await updater.downloadAndInstall(info.downloadUrl, setProgress);
-    if (!response.ok || !response.data) {
-      setError(response.error ?? "更新失败");
+    setProgress({ percent: 0 });
+    try {
+      const response = await updater.downloadAndInstall(info.downloadUrl, setProgress);
+      if (!response.ok || !response.data) {
+        setError(response.error ?? "更新失败");
+        setPhase("error");
+        return;
+      }
+      setResult(response.data);
+      setPhase("done");
+    } catch (e) {
+      setError(String(e instanceof Error ? e.message : e));
       setPhase("error");
-      return;
     }
-    setResult(response.data);
-    setPhase("done");
   }
 
   if (!updater) {
@@ -64,12 +75,12 @@ export default function UpdatePanel() {
         <h2 className="panel-title">版本与更新</h2>
         {isAndroid ? (
           <p className="panel-sub" style={{ marginBottom: 0 }}>
-            当前安卓版 v1.0.0。更新时拿到新版 APK，用文件管理器打开安装即可覆盖升级，
+            当前安卓版。更新时拿到新版 APK，用文件管理器打开安装即可覆盖升级，
             包名和签名不变，你的学习数据会完整保留。不需要卸载旧版。
           </p>
         ) : (
           <p className="panel-sub" style={{ marginBottom: 0 }}>
-            当前 Web 版 v1.0.0。浏览器里的页面无法替换自身文件，需要更新时请用最新版重新打开本应用；
+            当前 Web 版。浏览器里的页面无法替换自身文件，需要更新时请用最新版重新打开本应用；
             你的学习数据存在浏览器本地，不会丢失。
           </p>
         )}
@@ -104,8 +115,14 @@ export default function UpdatePanel() {
       {phase === "checking" && <p className="feedback">正在检查新版本…</p>}
       {phase === "downloading" && (
         <div className="update-progress">
-          <div className="progress-track"><div className="progress-fill" style={{ width: `${progress}%` }} /></div>
-          <span>正在下载更新包 {progress}%</span>
+          <div className="progress-track"><div className="progress-fill" style={{ width: `${progress.percent}%` }} /></div>
+          <span>
+            {progress.stage === 'extracting'
+              ? `正在安装更新${progress.fileName ? ` · ${progress.fileName}` : ""}…`
+              : progress.bytes !== undefined && progress.percent === 0
+                ? `正在下载更新包 ${(progress.bytes / 1048576).toFixed(1)} MB`
+                : `正在下载更新包 ${Math.min(100, Math.max(0, progress.percent))}%`}
+          </span>
         </div>
       )}
 

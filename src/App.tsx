@@ -45,12 +45,17 @@ export default function App() {
   }
 
   async function handleImport(file: File) {
-    const payload = JSON.parse(await file.text()) as {
+    let payload: {
       items: StudyItem[];
-      states: StudyState[];
-      logs: ReviewLog[];
+      states?: StudyState[];
+      logs?: ReviewLog[];
     };
-    if (!Array.isArray(payload.items) || !Array.isArray(payload.states)) throw new Error("备份格式不对");
+    try {
+      payload = JSON.parse(await file.text());
+    } catch {
+      throw new Error("备份文件不是有效的 JSON");
+    }
+    if (!Array.isArray(payload.items)) throw new Error("备份格式不对");
     await importData(payload);
     await refreshCounts();
     window.location.reload();

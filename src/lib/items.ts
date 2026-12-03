@@ -35,12 +35,11 @@ export function itemFromGrammar(
   exampleEn: string,
   exampleCn: string,
   tip: string,
-  goals: StudyGoal[] = ["usage"],
 ): StudyItem {
   return {
     text: name.trim(),
     type: "grammar",
-    goals: goals.length ? goals : ["usage"],
+    goals: ["usage"],
     note: "",
     phonetic: "",
     translation: explanation.trim(),

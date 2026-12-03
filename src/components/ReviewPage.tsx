@@ -33,6 +33,7 @@ export default function ReviewPage() {
   const [stats, setStats] = useState<StudyStats>(EMPTY_STATS);
   const startedAt = useRef(Date.now());
   const speakTimer = useRef<number | null>(null);
+  const gradingRef = useRef(false);
 
   const load = async () => {
     const [nextQueue, nextStats] = await Promise.all([getDueQueue(), getStats()]);
@@ -45,7 +46,9 @@ export default function ReviewPage() {
 
   const current = queue[0];
   const effectiveMode: ReviewMode | null = current
-    ? (mode === "auto" ? recommendedMode(current.item, current.state) : mode)
+    ? current.item.type === "grammar"
+      ? "forward" // 语法条目强制正向回忆，其他模式对中文语法名没有意义
+      : (mode === "auto" ? recommendedMode(current.item, current.state) : mode)
     : null;
   const cloze = current ? buildCloze(current.item) : null;
 
@@ -70,12 +73,17 @@ export default function ReviewPage() {
   );
 
   async function applyGrade(rating: Rating) {
-    if (!current) return;
-    const card = await gradeItem(current.item.id!, rating);
-    setFeedback(card ? `下次复习 · ${formatInterval(card)}` : "已记录");
-    setRevealed(true);
-    setGradedCurrent(true);
-    await getStats().then(setStats);
+    if (!current || gradingRef.current) return;
+    gradingRef.current = true;
+    try {
+      const card = await gradeItem(current.item.id!, rating);
+      setFeedback(card ? `下次复习 · ${formatInterval(card)}` : "已记录");
+      setRevealed(true);
+      setGradedCurrent(true);
+      await getStats().then(setStats);
+    } finally {
+      gradingRef.current = false;
+    }
   }
 
   function nextCard() {
