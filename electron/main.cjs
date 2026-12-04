@@ -242,8 +242,41 @@ async function checkGithubUpdate() {
   };
 }
 
+// 下载到应用安装目录（exe 同级），用户可见可控；不可写时回退到系统临时目录。
+function updatePackagePath() {
+  const name = `shici-update-${Date.now()}.zip`;
+  try {
+    const exeDir = path.dirname(app.getPath('exe'));
+    const probe = path.join(exeDir, '.shici-write-test');
+    fs.writeFileSync(probe, '');
+    fs.unlinkSync(probe);
+    return path.join(exeDir, name);
+  } catch {
+    return path.join(os.tmpdir(), name);
+  }
+}
+
+// 清理上次更新中断时残留的下载包（只删本应用生成的固定命名文件）。
+function cleanStaleUpdates() {
+  try {
+    const exeDir = path.dirname(app.getPath('exe'));
+    for (const name of fs.readdirSync(exeDir)) {
+      if (/^shici-update-\d+\.zip$/.test(name)) {
+        try { fs.unlinkSync(path.join(exeDir, name)); } catch { /* 文件可能被占用 */ }
+      }
+    }
+  } catch { /* 目录不可读时忽略 */ }
+  try {
+    for (const name of fs.readdirSync(os.tmpdir())) {
+      if (/^shici-update-\d+\.zip$/.test(name)) {
+        try { fs.unlinkSync(path.join(os.tmpdir(), name)); } catch { /* 忽略 */ }
+      }
+    }
+  } catch { /* 忽略 */ }
+}
+
 async function downloadUpdate(url, onProgress) {
-  const dest = path.join(os.tmpdir(), `shici-update-${Date.now()}.zip`);
+  const dest = updatePackagePath();
   const res = await httpGet(url, 0, true);
   const headerLength = Number(res.headers['content-length'] || 0);
   let received = 0;
@@ -532,6 +565,8 @@ if (!gotLock) {
   app.on('ready', () => {
     registerLocalProtocol();
     createWindow();
+    // 清掉上次更新中断残留的下载包（更新成功时已在 finally 里删除）。
+    cleanStaleUpdates();
     const cleanupArg = process.argv.find((arg) => arg.startsWith('--cleanup-old='));
     if (cleanupArg) {
       const oldDir = cleanupArg.slice('--cleanup-old='.length);

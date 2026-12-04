@@ -124,3 +124,16 @@ test("源码: 主进程有下载锁且用主窗口发进度", () => {
   assert.ok(mainSrc.includes("if (downloadInFlight) return downloadInFlight;"), "缺少主进程下载锁");
   assert.ok(mainSrc.includes("mainWindow.webContents.send"), "进度未发给主窗口");
 });
+
+test("源码: 更新包下载到应用安装目录而非临时目录", () => {
+  assert.ok(mainSrc.includes("const exeDir = path.dirname(app.getPath('exe'));\n    const probe"), "缺少安装目录可写探测");
+  assert.ok(mainSrc.includes("path.join(exeDir, name)"), "下载路径未指向 exe 同级目录");
+  assert.ok(mainSrc.includes("os.tmpdir(), name"), "缺少不可写时的临时目录回退");
+});
+
+test("源码: 更新完成后删除下载包 + 启动时清理残留", () => {
+  assert.ok(mainSrc.includes("fs.unlinkSync(zipPath)"), "更新完成后未删除 zip");
+  assert.ok(mainSrc.includes("cleanStaleUpdates()"), "启动时未清理残留包");
+  // 清理正则必须精确匹配本应用命名，不能误删其他 zip。
+  assert.ok(mainSrc.includes("/^shici-update-\\d+\\.zip$/"), "残留清理正则不安全");
+});
