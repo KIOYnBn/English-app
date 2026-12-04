@@ -16,5 +16,5 @@ contextBridge.exposeInMainWorld('shiciUpdater', {
     }
     return promise;
   },
-  launch: (exe, oldDir) => ipcRenderer.invoke('launch-version', exe, oldDir),
+  launch: (exe, oldDir, result) => ipcRenderer.invoke('launch-version', exe, oldDir, result),
 });

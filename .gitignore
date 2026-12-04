@@ -26,6 +26,9 @@ installer-build.nsi
 # 构建工具链（JDK/Gradle 等，体积巨大，本地安装即可）
 tools/
 
+# 词库原始素材（ECDICT 完整词库 63MB，本地保留不入库）
+.tmp_dict/
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json

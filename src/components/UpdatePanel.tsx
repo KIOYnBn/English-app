@@ -106,8 +106,8 @@ export default function UpdatePanel() {
           </button>
         )}
         {result && (
-          <button className="btn primary" onClick={() => void updater!.launch(result.newExe, result.oldDir)}>
-            打开新版本并退出
+          <button className="btn primary" onClick={() => void updater!.launch(result.newExe, result.oldDir ?? "", result)}>
+            完成更新并重启
           </button>
         )}
       </div>
@@ -135,7 +135,9 @@ export default function UpdatePanel() {
 
       {phase === "done" && result && (
         <div className="feedback">
-          已安装到「拾词-v{result.version}」，数据已复制过去。点上方按钮打开新版本后，旧版本会自动删除。
+          {result.mode === "asar"
+            ? `v${result.version} 已下载完成，点上方按钮后会自动替换应用文件并重启。学习数据不受影响。`
+            : `已安装到「拾词-v${result.version}」，数据已复制过去。点上方按钮打开新版本后，旧版本会自动删除。`}
         </div>
       )}
       {error && <p className="update-error">{error}</p>}

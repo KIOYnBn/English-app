@@ -11,10 +11,15 @@ export interface GithubUpdateInfo {
 }
 
 export interface ApplyResult {
-  finalDir: string;
-  newExe: string;
+  mode: 'asar' | 'full';
   version: string;
-  oldDir: string;
+  newExe: string;
+  // 全量模式字段
+  finalDir?: string;
+  oldDir?: string;
+  // 增量模式字段
+  pendingAsar?: string;
+  targetAsar?: string;
 }
 
 export interface DownloadProgress {
@@ -31,7 +36,7 @@ interface UpdaterBridge {
     url: string,
     onProgress?: (progress: DownloadProgress) => void,
   ) => Promise<{ ok: boolean; data?: ApplyResult; error?: string }>;
-  launch: (exe: string, oldDir: string) => Promise<void>;
+  launch: (exe: string, oldDir: string, result?: ApplyResult) => Promise<void>;
 }
 
 declare global {

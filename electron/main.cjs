@@ -196,6 +196,7 @@ async function inspectUpdate(zipPath) {
     newVersion: manifest.version,
     notes: manifest.notes || '',
     platform: manifest.platform || 'windows',
+    mode: manifest.mode === 'full' ? 'full' : 'asar',
     canUpdate: compareVersion(manifest.version, currentVersion) > 0,
   };
 }
@@ -271,7 +272,38 @@ async function applyUpdate(zipPath, onExtractProgress) {
   const info = await inspectUpdate(zipPath);
   if (!info.canUpdate) throw new Error('更新包版本不比当前版本新');
 
-  // 暂存目录放在父目录，保证与旧版本平级，便于新版本启动后清理旧目录。
+  // 版本号来自包内 manifest，必须是纯数字点分格式，防止路径遍历。
+  if (!/^\d+(\.\d+)*$/.test(info.newVersion)) throw new Error('更新包版本号非法');
+
+  // 增量模式：只替换 app.asar，运行时文件不变。
+  if (info.mode === 'asar') {
+    const staging = path.join(parentDir, '_asar-staging');
+    if (fs.existsSync(staging)) fs.rmSync(staging, { recursive: true, force: true });
+    fs.mkdirSync(staging, { recursive: true });
+    await extractZip(zipPath, staging, (entry) => {
+      if (onExtractProgress) onExtractProgress(entry.fileName);
+    });
+    const newAsar = path.join(staging, 'app.asar');
+    if (!fs.existsSync(newAsar)) throw new Error('更新包缺少 app.asar');
+
+    const resourcesDir = path.join(exeDir, 'resources');
+    const targetAsar = path.join(resourcesDir, 'app.asar');
+    const pendingAsar = path.join(resourcesDir, 'app.asar.pending');
+    if (!fs.existsSync(targetAsar)) throw new Error('当前应用缺少 app.asar，无法增量更新');
+    // 先放到同目录的 pending 文件，由 helper 进程在退出后原子替换。
+    fs.copyFileSync(newAsar, pendingAsar);
+    fs.rmSync(staging, { recursive: true, force: true });
+
+    return {
+      mode: 'asar',
+      version: info.newVersion,
+      newExe: app.getPath('exe'),
+      pendingAsar,
+      targetAsar,
+    };
+  }
+
+  // 全量模式：解压完整应用到平级目录，启动新版本后清理旧目录。
   const staging = path.join(parentDir, '_update-staging');
   if (fs.existsSync(staging)) fs.rmSync(staging, { recursive: true, force: true });
   fs.mkdirSync(staging, { recursive: true });
@@ -300,6 +332,41 @@ async function applyUpdate(zipPath, onExtractProgress) {
     version: info.newVersion,
     oldDir: exeDir,
   };
+}
+
+// 生成独立 helper（PowerShell）：等主进程退出 → 替换 app.asar → 重启程序。
+// 不用 Electron-as-node：它会拦截对 app.asar 路径的 fs 操作，PowerShell 无此问题。
+function writeAsarHelper(exePath, pendingAsar, targetAsar, oldPid) {
+  const script = path.join(os.tmpdir(), `shici-asar-helper-${Date.now()}.ps1`);
+  // 路径用 Base64 传递，脚本本身保持纯 ASCII：
+  // PowerShell 5.1 用 -File 执行含中文的 UTF-8 脚本会乱码，加 BOM 又会把 BOM 当命令。
+  const b64 = (s) => Buffer.from(s, 'utf8').toString('base64');
+  const code = [
+    '$enc = [System.Text.Encoding]::UTF8',
+    `$exe = $enc.GetString([Convert]::FromBase64String('${b64(exePath)}'))`,
+    `$pending = $enc.GetString([Convert]::FromBase64String('${b64(pendingAsar)}'))`,
+    `$target = $enc.GetString([Convert]::FromBase64String('${b64(targetAsar)}'))`,
+    `$backup = $target + '.bak'`,
+    `$shiciPid = ${Number(oldPid)}`,
+    'for ($i = 0; $i -lt 100; $i++) {',
+    '  $proc = Get-Process -Id $shiciPid -ErrorAction SilentlyContinue',
+    '  if (-not $proc) { break }',
+    '  Start-Sleep -Milliseconds 100',
+    '}',
+    'try {',
+    '  if (Test-Path $target) { Copy-Item -Force $target $backup }',
+    '  Copy-Item -Force $pending $target',
+    '  Remove-Item -Force $pending -ErrorAction SilentlyContinue',
+    '  Remove-Item -Force $backup -ErrorAction SilentlyContinue',
+    '} catch {',
+    '  if (Test-Path $backup) { Copy-Item -Force $backup $target }',
+    '  exit 1',
+    '}',
+    'Start-Process -FilePath $exe',
+    'Remove-Item -Force $MyInvocation.MyCommand.Path -ErrorAction SilentlyContinue',
+  ].join('\r\n');
+  fs.writeFileSync(script, code, 'ascii');
+  return script;
 }
 
 // 新版本启动后调用：删掉旧版本目录，并把快捷方式指向自己。
@@ -409,15 +476,29 @@ if (!gotLock) {
     }
   });
 
-  ipcMain.handle('launch-version', async (_event, newExe, oldDir) => {
+  ipcMain.handle('launch-version', async (_event, newExe, oldDir, result) => {
     const { spawn } = require('child_process');
-    if (!fs.existsSync(newExe)) return { ok: false, error: '新版本程序不存在' };
-    const args = oldDir ? [`--cleanup-old=${oldDir}`] : [];
     try {
+      if (result && result.mode === 'asar') {
+        // 增量模式：pending asar 已就位，交给 helper 在退出后替换并重启。
+        if (!fs.existsSync(result.pendingAsar)) return { ok: false, error: '新版本文件不存在' };
+        const helper = writeAsarHelper(result.newExe, result.pendingAsar, result.targetAsar, process.pid);
+        const child = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', helper], {
+          detached: true, stdio: 'ignore', windowsHide: true,
+        });
+        child.on('error', () => { /* 启动失败不退出当前程序 */ });
+        child.unref();
+        app.exit(0);
+        return { ok: true };
+      }
+      // 全量模式：启动新目录里的 exe。
+      if (!fs.existsSync(newExe)) return { ok: false, error: '新版本程序不存在' };
+      const args = oldDir ? [`--cleanup-old=${oldDir}`] : [];
       const child = spawn(newExe, args, { detached: true, stdio: 'ignore' });
       child.on('error', () => { /* 启动失败不退出当前程序 */ });
       child.unref();
       app.exit(0);
+      return { ok: true };
     } catch (error) {
       return { ok: false, error: String(error.message || error) };
     }
