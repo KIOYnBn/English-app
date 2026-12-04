@@ -31,7 +31,7 @@ export default function ReviewPage() {
   const [typed, setTyped] = useState("");
   const [feedback, setFeedback] = useState("");
   const [stats, setStats] = useState<StudyStats>(EMPTY_STATS);
-  const startedAt = useRef(Date.now());
+  const startedAt = useRef(0);
   const speakTimer = useRef<number | null>(null);
   const gradingRef = useRef(false);
 
@@ -42,6 +42,8 @@ export default function ReviewPage() {
     setStats(nextStats);
   };
 
+  // 挂载时从 IndexedDB 加载队列（外部系统同步）。
+  // oxlint-disable-next-line react/set-state-in-effect
   useEffect(() => { void load(); }, []);
 
   const current = queue[0];
@@ -52,8 +54,11 @@ export default function ReviewPage() {
     : null;
   const cloze = current ? buildCloze(current.item) : null;
 
+  // 换卡片时重置答题状态；这是对用户操作事件的响应，不是渲染期派生值。
+  // oxlint-disable-next-line react/set-state-in-effect
   useEffect(() => {
     if (!current) return;
+    // oxlint-disable-next-line react/set-state-in-effect
     setRevealed(false);
     setTyped("");
     setGradedCurrent(false);
@@ -63,6 +68,8 @@ export default function ReviewPage() {
       const text = current.item.text;
       speakTimer.current = window.setTimeout(() => speak(text), 220);
     }
+    // 故意只依赖卡片 id 和模式：同 id 内容变化不应重置用户当前答题进度。
+    // oxlint-disable-next-line react-hooks/exhaustive-deps
   }, [current?.item.id, effectiveMode]);
 
   useEffect(() => () => { if (speakTimer.current !== null) window.clearTimeout(speakTimer.current); }, []);

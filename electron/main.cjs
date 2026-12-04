@@ -25,6 +25,9 @@ const UPDATE_SOURCE = {
 };
 const API_LATEST = `https://api.github.com/repos/${UPDATE_SOURCE.owner}/${UPDATE_SOURCE.repo}/releases/latest`;
 
+// 下载锁：防止页面切换/重复点击导致同一个更新包被下载多次。
+let downloadInFlight = null;
+
 // 让所有数据（IndexedDB 等）落在 exe 同级的 data 目录，删文件夹即彻底卸载。
 try {
   const exeDir = path.dirname(app.getPath('exe'));
@@ -464,22 +467,31 @@ if (!gotLock) {
     catch (error) { return { ok: false, error: String(error.message || error) }; }
   });
 
-  ipcMain.handle('download-update', async (event, downloadUrl) => {
-    let zipPath = null;
-    try {
-      zipPath = await downloadUpdate(downloadUrl, (progress) => {
-        event.sender.send('download-progress', progress);
-      });
-      event.sender.send('download-progress', { percent: 100, stage: 'extracting' });
-      return { ok: true, data: await applyUpdate(zipPath, (fileName) => {
-        event.sender.send('download-progress', { percent: 100, stage: 'extracting', fileName });
-      }) };
-    } catch (error) {
-      return { ok: false, error: String(error.message || error) };
-    } finally {
-      // 无论成功失败都清理临时包，避免残留占用磁盘。
-      if (zipPath) { try { fs.unlinkSync(zipPath); } catch { /* 忽略 */ } }
-    }
+  ipcMain.handle('download-update', async (_event, downloadUrl) => {
+    // 已有下载在进行：复用同一个 Promise，绝不重复下载。
+    if (downloadInFlight) return downloadInFlight;
+
+    const sendProgress = (progress) => {
+      // 发给主窗口而非 event.sender：页面切换导致窗口重建时 sender 可能已失效。
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('download-progress', progress);
+    };
+
+    downloadInFlight = (async () => {
+      let zipPath = null;
+      try {
+        zipPath = await downloadUpdate(downloadUrl, sendProgress);
+        sendProgress({ percent: 100, stage: 'extracting' });
+        return { ok: true, data: await applyUpdate(zipPath, (fileName) => {
+          sendProgress({ percent: 100, stage: 'extracting', fileName });
+        }) };
+      } catch (error) {
+        return { ok: false, error: String(error.message || error) };
+      } finally {
+        if (zipPath) { try { fs.unlinkSync(zipPath); } catch { /* 忽略 */ } }
+        downloadInFlight = null;
+      }
+    })();
+    return downloadInFlight;
   });
 
   ipcMain.handle('launch-version', async (_event, newExe, oldDir, result) => {

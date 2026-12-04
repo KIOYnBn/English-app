@@ -46,7 +46,7 @@ npm run electron:build  # 重新构建 Windows 安装包
 - Android 工程在 `android/`，由 Capacitor 生成；重新构建运行 `bash scripts/build_android.sh`。
 - 构建工具链已装在 `C:/DevTools/`（JDK 17、Gradle 8.2.1、Android SDK），工程里已配好镜像源。
 
-## 版本更新（v1.1.0 新增，当前 v1.2.8）
+## 版本更新（v1.1.0 新增，当前 v1.3.0）
 
 应用从 GitHub Releases 联网检查更新，仓库：`KIOYnBn/English-app`（公开）。
 

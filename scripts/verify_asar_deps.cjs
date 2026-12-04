@@ -24,7 +24,7 @@ function check(name) {
   let pkg;
   try {
     pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
-  } catch (e) {
+  } catch {
     problems.push(`package.json 损坏: ${name}`);
     return;
   }

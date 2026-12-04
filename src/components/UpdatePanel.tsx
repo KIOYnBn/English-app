@@ -1,72 +1,12 @@
-import { useEffect, useState } from "react";
-import { desktopUpdater, type ApplyResult, type DownloadProgress, type GithubUpdateInfo } from "../lib/updater";
-
-type Phase = "idle" | "checking" | "found" | "downloading" | "done" | "error";
+import { useEffect, useSyncExternalStore } from "react";
+import { desktopUpdater } from "../lib/updater";
+import { checkUpdate, getState, initialize, installUpdate, subscribe } from "../lib/updateStore";
 
 export default function UpdatePanel() {
   const updater = desktopUpdater();
-  const [version, setVersion] = useState("1.0.0");
-  const [phase, setPhase] = useState<Phase>("idle");
-  const [info, setInfo] = useState<GithubUpdateInfo | null>(null);
-  const [result, setResult] = useState<ApplyResult | null>(null);
-  const [progress, setProgress] = useState<DownloadProgress>({ percent: 0 });
-  const [error, setError] = useState("");
-
-  useEffect(() => {
-    if (!updater) return;
-    void updater.getVersion().then(setVersion).catch(() => {});
-    void checkUpdate();
-  }, []);
-
-  async function checkUpdate(silent = true) {
-    if (!updater) return;
-    setError("");
-    setPhase("checking");
-    try {
-      const response = await updater.check();
-      if (!response.ok || !response.data) {
-        if (!silent) setError(response.error ?? "检查更新失败");
-        setPhase(silent ? "idle" : "error");
-        return;
-      }
-      const data = response.data;
-      if ((data as { noRelease?: boolean }).noRelease) {
-        if (!silent) setError("仓库还没有发布版本，等发布第一个 Release 后就能检查更新了。");
-        setPhase(silent ? "idle" : "error");
-        return;
-      }
-      if (!data.canUpdate) {
-        setPhase("idle");
-        return;
-      }
-      setInfo(data);
-      setResult(null);
-      setPhase("found");
-    } catch (e) {
-      if (!silent) setError(String(e instanceof Error ? e.message : e));
-      setPhase(silent ? "idle" : "error");
-    }
-  }
-
-  async function installUpdate() {
-    if (!updater || !info?.downloadUrl) return;
-    setError("");
-    setPhase("downloading");
-    setProgress({ percent: 0 });
-    try {
-      const response = await updater.downloadAndInstall(info.downloadUrl, setProgress);
-      if (!response.ok || !response.data) {
-        setError(response.error ?? "更新失败");
-        setPhase("error");
-        return;
-      }
-      setResult(response.data);
-      setPhase("done");
-    } catch (e) {
-      setError(String(e instanceof Error ? e.message : e));
-      setPhase("error");
-    }
-  }
+  // 状态存在模块级 store 中：页面切换导致组件卸载/重挂载时，进度和结果都不丢失。
+  const { version, phase, info, result, progress, error } = useSyncExternalStore(subscribe, getState);
+  useEffect(() => { initialize(); }, []);
 
   if (!updater) {
     const isAndroid = /Android/i.test(navigator.userAgent);

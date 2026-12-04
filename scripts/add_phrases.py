@@ -104,6 +104,9 @@ def main():
                 continue
             if parts[-1] in PARTICLES or (len(parts) == 3 and parts[-2] in PARTICLES):
                 phonetic = (row.get("phonetic") or "").strip()
+                # 与其他词条保持一致：音标用斜杠包裹。
+                if phonetic and not (phonetic.startswith("/") or phonetic.startswith("[")):
+                    phonetic = "/" + phonetic + "/"
                 candidates.append((word, word, phonetic, trans))
 
     candidates.sort(key=lambda x: x[0])

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { addItem, listItems, type StudyGoal, type StudyItem } from "../lib/db";
 import {
   getRelated, lookup, speak,
@@ -29,7 +29,7 @@ export default function DiscoverPage() {
   }, []);
 
   // 起点词严格来自生词本；关联词可临时查词发散，但入口只有已有词。
-  function selectWord(word: string) {
+  const selectWord = useCallback((word: string) => {
     const next = lookup(word);
     if (next) {
       setSelected(word);
@@ -49,11 +49,14 @@ export default function DiscoverPage() {
       });
       setRelated(EMPTY_RELATED);
     }
-  }
+  }, [items]);
 
+  // 选中词或生词本内容变化时，同步刷新详情视图。
+  // oxlint-disable-next-line react/set-state-in-effect
   useEffect(() => {
+    // oxlint-disable-next-line react/set-state-in-effect
     if (selected) selectWord(selected);
-  }, [selected, items.length]);
+  }, [selected, selectWord]);
 
   // 搜索框只在生词本里过滤，不再全词库捞词。
   const suggestions = useMemo(() => {

@@ -51,10 +51,14 @@ export default function CapturePage() {
 
   const debouncedInput = useDebounced(input, 120);
 
+  // 输入变化属于外部事件，需同步重置预填字段；故意不依赖 type，
+  // 否则用户手选的类型会被自动探测覆盖。
+  // oxlint-disable-next-line react/set-state-in-effect
   useEffect(() => {
     if (type === "grammar") return;
     const value = debouncedInput.trim();
     const exact = lookup(value);
+    // oxlint-disable-next-line react/set-state-in-effect
     setEntry(exact);
 
     // 用户没手动选过类型时，才按词典/文本自动判断。
@@ -69,6 +73,7 @@ export default function CapturePage() {
       setCustomExampleEn(exact ? exact.example?.[0] || exact.rich?.ex_en || "" : "");
       setCustomExampleCn(exact ? exact.example?.[1] || exact.rich?.ex_cn || "" : "");
     }
+    // oxlint-disable-next-line react-hooks/exhaustive-deps
   }, [debouncedInput]);
 
   const suggestions = type !== "grammar" && debouncedInput.trim() && !entry
