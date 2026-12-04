@@ -130,18 +130,18 @@ export function isDictionaryReady(): boolean {
 }
 
 export function lookup(raw: string): DictionaryEntry | null {
-  const trimmed = raw.trim().toLowerCase();
-  if (!trimmed || trimmed.includes(" ")) return null;
-  // 先按原词（含尾标点）精确查，兼容 Mr. / i.e. / etc. 这类词条。
+  const trimmed = raw.trim().toLowerCase().replace(/\s+/g, " ");
+  if (!trimmed) return null;
+  // 先按原词（含尾标点）精确查，兼容 Mr. / i.e. / etc. 和短语动词。
   const direct = byWord.get(trimmed);
   if (direct) return direct;
-  const word = normalize(raw);
-  if (!word || word.includes(" ")) return null;
+  const word = normalize(raw).replace(/\s+/g, " ");
+  if (!word) return null;
   return byWord.get(word) ?? null;
 }
 
 export function searchDictionary(query: string, limit = 8): DictionaryEntry[] {
-  const q = normalize(query);
+  const q = normalize(query).replace(/\s+/g, " ");
   if (!q) return [];
   const results: DictionaryEntry[] = [];
   const exact = byWord.get(q);
