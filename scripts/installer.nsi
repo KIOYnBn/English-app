@@ -5,7 +5,7 @@ Unicode true
 !endif
 
 !define APP_NAME "拾词"
-!define APP_VERSION "1.2.7"
+!define APP_VERSION "1.2.8"
 !define APP_EXE "拾词.exe"
 !define REG_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\ShiciNotebook"
 

@@ -280,27 +280,33 @@ async function applyUpdate(zipPath, onExtractProgress) {
     const staging = path.join(parentDir, '_asar-staging');
     if (fs.existsSync(staging)) fs.rmSync(staging, { recursive: true, force: true });
     fs.mkdirSync(staging, { recursive: true });
-    await extractZip(zipPath, staging, (entry) => {
-      if (onExtractProgress) onExtractProgress(entry.fileName);
-    });
-    const newAsar = path.join(staging, 'app.asar');
-    if (!fs.existsSync(newAsar)) throw new Error('更新包缺少 app.asar');
+    try {
+      await extractZip(zipPath, staging, (entry) => {
+        if (onExtractProgress) onExtractProgress(entry.fileName);
+      });
+      // 更新包内 asar 位于 resources/app.asar（打包脚本保留了相对目录结构）。
+      const newAsar = path.join(staging, 'resources', 'app.asar');
+      if (!fs.existsSync(newAsar)) throw new Error('更新包缺少 resources/app.asar');
 
-    const resourcesDir = path.join(exeDir, 'resources');
-    const targetAsar = path.join(resourcesDir, 'app.asar');
-    const pendingAsar = path.join(resourcesDir, 'app.asar.pending');
-    if (!fs.existsSync(targetAsar)) throw new Error('当前应用缺少 app.asar，无法增量更新');
-    // 先放到同目录的 pending 文件，由 helper 进程在退出后原子替换。
-    fs.copyFileSync(newAsar, pendingAsar);
-    fs.rmSync(staging, { recursive: true, force: true });
+      const resourcesDir = path.join(exeDir, 'resources');
+      const targetAsar = path.join(resourcesDir, 'app.asar');
+      const pendingAsar = path.join(resourcesDir, 'app.asar.pending');
+      if (!fs.existsSync(targetAsar)) throw new Error('当前应用缺少 app.asar，无法增量更新');
+      // 先放到同目录的 pending 文件，由 helper 进程在退出后原子替换。
+      fs.copyFileSync(newAsar, pendingAsar);
 
-    return {
-      mode: 'asar',
-      version: info.newVersion,
-      newExe: app.getPath('exe'),
-      pendingAsar,
-      targetAsar,
-    };
+      return {
+        mode: 'asar',
+        version: info.newVersion,
+        newExe: app.getPath('exe'),
+        pendingAsar,
+        targetAsar,
+      };
+    } finally {
+      // 无论成功失败都清掉暂存目录：
+      // 残留的 app.asar 会被 Electron 扫描到，导致 "Invalid package" 错误。
+      if (fs.existsSync(staging)) fs.rmSync(staging, { recursive: true, force: true });
+    }
   }
 
   // 全量模式：解压完整应用到平级目录，启动新版本后清理旧目录。
