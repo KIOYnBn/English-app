@@ -46,7 +46,7 @@ export default function UpdatePanel() {
           </button>
         )}
         {result && (
-          <button className="btn primary" onClick={() => void updater!.launch(result.newExe, result.oldDir ?? "", result)}>
+          <button className="btn primary" onClick={() => void updater!.launch(result)}>
             完成更新并重启
           </button>
         )}

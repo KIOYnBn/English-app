@@ -29,6 +29,9 @@ tools/
 # 词库原始素材（ECDICT 完整词库 63MB，本地保留不入库）
 .tmp_dict/
 
+# 测试运行时的临时文件
+tests/.updateStore.test.tmp.*
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json

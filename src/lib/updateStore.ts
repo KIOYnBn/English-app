@@ -15,7 +15,9 @@ interface State {
 
 type Listener = () => void;
 
-const state: State = {
+// 必须是 let：useSyncExternalStore 靠 getSnapshot 返回值的引用变化判断是否需要重渲染。
+// 原地 Object.assign 会让 React 认为快照没变，导致下载已在跑但界面毫无反应。
+let state: State = {
   version: "1.0.0",
   phase: "idle",
   info: null,
@@ -43,8 +45,16 @@ function notify() {
 }
 
 function patch(partial: Partial<State>) {
-  Object.assign(state, partial);
+  // 返回新对象引用，React 才能检测到快照变化并重渲染。
+  state = { ...state, ...partial };
   notify();
+}
+
+// 检查流程专用：绝不覆盖正在下载的状态。
+// （下载中一次静默检查失败，曾把 phase 从 downloading 改回 idle，进度 UI 直接消失。）
+function patchFromCheck(partial: Partial<State>) {
+  if (state.phase === "downloading") return;
+  patch(partial);
 }
 
 export function checkUpdate(silent = true): Promise<void> {
@@ -59,30 +69,40 @@ export function checkUpdate(silent = true): Promise<void> {
     try {
       const response = await updater.check();
       if (!response.ok || !response.data) {
-        if (!silent) patch({ error: response.error ?? "检查更新失败", phase: "error" });
-        else patch({ phase: "idle" });
+        patchFromCheck(!silent
+          ? { error: response.error ?? "检查更新失败", phase: "error" }
+          : { phase: "idle" });
         return;
       }
       const data = response.data;
       if ((data as { noRelease?: boolean }).noRelease) {
-        if (!silent) patch({ error: "仓库还没有发布版本，等发布第一个 Release 后就能检查更新了。", phase: "error" });
-        else patch({ phase: "idle" });
+        patchFromCheck(!silent
+          ? { error: "仓库还没有发布版本，等发布第一个 Release 后就能检查更新了。", phase: "error" }
+          : { phase: "idle" });
         return;
       }
       if (!data.canUpdate) {
-        // 不覆盖正在下载/已完成的状态。
-        if (state.phase !== "downloading" && state.phase !== "done") patch({ phase: "idle" });
+        patchFromCheck({ phase: "idle" });
         return;
       }
-      // 下载中/已完成时只更新信息，不重置 result 和 phase。
-      if (state.phase === "downloading" || state.phase === "done") {
+      // downloading 中：只更新 info，绝不碰 phase/result。
+      if (state.phase === "downloading") {
         patch({ info: data });
-      } else {
-        patch({ info: data, result: null, phase: "found" });
+        return;
       }
+      // done 时：只有发现新版本才回到 found 并清空 result，
+      // 否则保留「完成更新并重启」按钮的状态。
+      if (state.phase === "done") {
+        if (data.newVersion !== state.info?.newVersion) {
+          patch({ info: data, result: null, phase: "found", progress: { percent: 0 } });
+        }
+        return;
+      }
+      patch({ info: data, result: null, phase: "found" });
     } catch (e) {
-      if (!silent) patch({ error: String(e instanceof Error ? e.message : e), phase: "error" });
-      else patch({ phase: "idle" });
+      patchFromCheck(!silent
+        ? { error: String(e instanceof Error ? e.message : e), phase: "error" }
+        : { phase: "idle" });
     } finally {
       checkPromise = null;
     }
@@ -93,6 +113,8 @@ export function checkUpdate(silent = true): Promise<void> {
 export function installUpdate(): Promise<void> {
   // 已在下载：复用同一个 Promise，绝不重复下载。
   if (downloadPromise) return downloadPromise;
+  // 已完成：不重复下载，等用户主动点「完成更新并重启」。
+  if (state.phase === "done") return Promise.resolve();
   const updater = desktopUpdater();
   const url = state.info?.downloadUrl;
   if (!updater || !url) return Promise.resolve();

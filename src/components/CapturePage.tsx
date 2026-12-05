@@ -83,13 +83,18 @@ export default function CapturePage() {
   async function save(source: "manual" | "dictionary" | "clipboard" = "manual") {
     const text = input.trim();
     if (!text) return;
+    // 回车保存时 input 是最新的，而 entry 来自 120ms 防抖，可能还是上一个词。
+    // 这里同步查一次词典，避免快速输入时存错释义。
+    const resolved = type === "grammar" ? null : lookup(text) ?? entry;
     const item = type === "grammar"
       ? itemFromGrammar(text, grammarExplanation, grammarExampleEn, grammarExampleCn, grammarTip)
-      : entry
-        ? itemFromEntry(entry, source, goals)
+      : resolved
+        ? itemFromEntry(resolved, source, goals)
         : itemFromText(text, source, goals);
     // 手动填写的内容优先，覆盖词典预填或空值。
-    if (type !== "grammar") {
+    // 但若输入已变化（防抖未跟上），预填字段属于旧词，不能覆盖新词释义。
+    const prefillStale = resolved?.word?.toLowerCase() !== entry?.word?.toLowerCase();
+    if (type !== "grammar" && !prefillStale) {
       if (customMeaning.trim()) item.translation = customMeaning.trim();
       if (customPhonetic.trim()) item.phonetic = customPhonetic.trim();
       if (customExampleEn.trim()) item.exampleEn = customExampleEn.trim();

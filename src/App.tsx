@@ -45,17 +45,21 @@ export default function App() {
   }
 
   async function handleImport(file: File) {
-    let payload: {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(await file.text());
+    } catch {
+      throw new Error("备份文件不是有效的 JSON");
+    }
+    // JSON.parse 可能返回 null/数字/字符串，不能直接当对象读属性。
+    if (!parsed || typeof parsed !== "object" || !Array.isArray((parsed as { items?: unknown }).items)) {
+      throw new Error("备份格式不对：缺少 items 数组");
+    }
+    const payload = parsed as {
       items: StudyItem[];
       states?: StudyState[];
       logs?: ReviewLog[];
     };
-    try {
-      payload = JSON.parse(await file.text());
-    } catch {
-      throw new Error("备份文件不是有效的 JSON");
-    }
-    if (!Array.isArray(payload.items)) throw new Error("备份格式不对");
     await importData(payload);
     await refreshCounts();
     window.location.reload();
@@ -109,7 +113,12 @@ export default function App() {
             style={{ display: "none" }}
             onChange={(event) => {
               const file = event.target.files?.[0];
-              if (file) void handleImport(file);
+              if (file) {
+                handleImport(file).catch((reason: unknown) => {
+                  // 用局部提示，不设置全局 error（那会让整个界面变成错误页且无法恢复）。
+                  window.alert(`导入失败：${reason instanceof Error ? reason.message : String(reason)}`);
+                });
+              }
             }}
           />
         </span>

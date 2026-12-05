@@ -87,53 +87,81 @@ test("词典: 关联索引结构完整", () => {
   assert.ok(rel.roots && typeof rel.roots === "object");
 });
 
-// ---- 更新包契约 ----
-test("更新包: manifest 字段与 asar 内版本一致", () => {
-  const version = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8")).version;
-  const asarPath = path.join(ROOT, "release", "win-unpacked", "resources", "app.asar");
-  assert.ok(fs.existsSync(asarPath), "缺少 asar");
-  // 用 @electron/asar 读取内嵌版本号
-  const asar = require("@electron/asar");
-  const pkg = JSON.parse(asar.extractFile(asarPath, "package.json").toString());
-  assert.equal(pkg.version, version, "asar 内版本与 package.json 不一致");
-});
-
-test("更新包: 增量包只含 manifest 和 resources/app.asar", () => {
-  const version = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8")).version;
-  const zipPath = path.join(ROOT, `拾词-更新包-v${version}.zip`);
-  assert.ok(fs.existsSync(zipPath), `缺少更新包 ${zipPath}`);
-  const stat = fs.statSync(zipPath);
-  assert.ok(stat.size < 10 * 1024 * 1024, `增量包过大: ${(stat.size / 1048576).toFixed(1)} MB`);
-});
+// 构建产物契约测试已移到 tests/release.test.mjs，只在产物存在时运行。
+// 干净仓库/CI 下 npm test 只跑纯单元测试，不依赖 release/ 或 *.zip。
 
 // ---- 源码结构检查 ----
 test("源码: 根目录无重复的 main.cjs", () => {
   // 根目录 main.cjs 是旧版本残留，与 electron/main.cjs 重复，容易改错文件。
-  // 此测试记录该问题；修复删除后应通过。
   const duplicate = fs.existsSync(path.join(ROOT, "main.cjs"));
   assert.equal(duplicate, false, "根目录存在旧的 main.cjs 副本，应删除");
 });
 
-test("源码: updateStore 使用 Promise 复用防重复下载", () => {
-  const store = fs.readFileSync(path.join(ROOT, "src", "lib", "updateStore.ts"), "utf8");
-  assert.ok(store.includes("if (downloadPromise) return downloadPromise;"), "缺少下载 Promise 复用");
-  assert.ok(store.includes("if (checkPromise) return checkPromise;"), "缺少检查 Promise 复用");
+// 主进程纯函数的行为测试：提取函数体，注入 mock 的 app/fs 后执行。
+test("主进程: 更新包下载到可写的应用目录，否则回退临时目录", async () => {
+  const fn = extractFunction(mainSrc, "updatePackagePath");
+  const os = require("node:os");
+  const path = require("node:path");
+  const mockFs = {
+    writeFileSync: () => {},
+    unlinkSync: () => {},
+  };
+  const exePath = path.join(path.sep, "apps", "shici", "拾词.exe");
+  const make = (writable) => new Function(
+    "app", "path", "os", "fs", "Date",
+    `${fn}; return updatePackagePath;`,
+  )(
+    { getPath: () => exePath },
+    path, os,
+    writable ? mockFs : { writeFileSync: () => { throw new Error("read-only"); }, unlinkSync: () => {} },
+    { now: () => 123456 },
+  );
+  const appPath = make(true)();
+  assert.equal(path.dirname(appPath), path.dirname(exePath));
+  assert.match(path.basename(appPath), /^shici-update-\d+\.zip$/);
+  const fallback = make(false)();
+  assert.equal(path.dirname(fallback), os.tmpdir());
 });
 
-test("源码: 主进程有下载锁且用主窗口发进度", () => {
-  assert.ok(mainSrc.includes("if (downloadInFlight) return downloadInFlight;"), "缺少主进程下载锁");
-  assert.ok(mainSrc.includes("mainWindow.webContents.send"), "进度未发给主窗口");
+test("主进程: launch 只认一次性 token，忽略伪造路径", async () => {
+  const fn = extractFunction(mainSrc, "consumeApplyToken");
+  const consume = new Function(`${fn}; return consumeApplyToken;`)();
+  const holder = { current: { token: "abc123", mode: "asar", newExe: "/real/app.exe" } };
+
+  // 渲染层伪造路径字段——必须被完全忽略。
+  const apply = consume({
+    token: "abc123",
+    newExe: "C:/evil/malware.exe",
+    pendingAsar: "C:/evil/secret.dat",
+    targetAsar: "C:/Windows/System32/important.dll",
+  }, holder);
+  assert.equal(apply.newExe, "/real/app.exe", "使用了渲染层伪造的路径");
+  assert.equal(apply.pendingAsar, undefined, "伪造字段泄漏进了可信结果");
+
+  // 一次性：重放被拒。
+  assert.equal(consume({ token: "abc123" }, holder), null, "token 可重放");
+  // 错误 token 被拒。
+  assert.equal(consume({ token: "wrong" }, { current: { token: "abc123" } }), null);
 });
 
-test("源码: 更新包下载到应用安装目录而非临时目录", () => {
-  assert.ok(mainSrc.includes("const exeDir = path.dirname(app.getPath('exe'));\n    const probe"), "缺少安装目录可写探测");
-  assert.ok(mainSrc.includes("path.join(exeDir, name)"), "下载路径未指向 exe 同级目录");
-  assert.ok(mainSrc.includes("os.tmpdir(), name"), "缺少不可写时的临时目录回退");
-});
-
-test("源码: 更新完成后删除下载包 + 启动时清理残留", () => {
-  assert.ok(mainSrc.includes("fs.unlinkSync(zipPath)"), "更新完成后未删除 zip");
-  assert.ok(mainSrc.includes("cleanStaleUpdates()"), "启动时未清理残留包");
-  // 清理正则必须精确匹配本应用命名，不能误删其他 zip。
-  assert.ok(mainSrc.includes("/^shici-update-\\d+\\.zip$/"), "残留清理正则不安全");
+test("主进程: 残留清理只删本应用命名的 zip", async () => {
+  const fn = extractFunction(mainSrc, "cleanStaleUpdates");
+  const path = require("node:path");
+  const os = require("node:os");
+  const deleted = [];
+  const mockFs = {
+    readdirSync: () => [
+      "shici-update-123.zip",       // 本应用残留 → 应删
+      "shici-update-abc.zip",       // 命名不符 → 保留
+      "my-important-data.zip",      // 用户文件 → 保留
+      "ShiciSetup-1.3.2.exe",       // 安装包 → 保留
+    ],
+    unlinkSync: (p) => deleted.push(p),
+  };
+  const clean = new Function("app", "path", "os", "fs", `${fn}; return cleanStaleUpdates;`)(
+    { getPath: () => "/apps/shici/拾词.exe" }, path, os, mockFs,
+  );
+  clean();
+  assert.equal(deleted.length, 2, `误删或漏删: ${deleted.join(", ")}`);
+  assert.ok(deleted.every((p) => /shici-update-123/.test(p)));
 });

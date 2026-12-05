@@ -13,13 +13,8 @@ export interface GithubUpdateInfo {
 export interface ApplyResult {
   mode: 'asar' | 'full';
   version: string;
-  newExe: string;
-  // 全量模式字段
-  finalDir?: string;
-  oldDir?: string;
-  // 增量模式字段
-  pendingAsar?: string;
-  targetAsar?: string;
+  // 主进程签发的一次性 token，真实路径只存在于主进程，渲染层无法伪造。
+  token: string;
 }
 
 export interface DownloadProgress {
@@ -36,7 +31,7 @@ interface UpdaterBridge {
     url: string,
     onProgress?: (progress: DownloadProgress) => void,
   ) => Promise<{ ok: boolean; data?: ApplyResult; error?: string }>;
-  launch: (exe: string, oldDir: string, result?: ApplyResult) => Promise<void>;
+  launch: (result: ApplyResult) => Promise<void>;
 }
 
 declare global {

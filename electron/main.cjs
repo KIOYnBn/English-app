@@ -9,6 +9,7 @@ const { pipeline } = require('stream');
 
 const pipelineAsync = promisify(pipeline);
 const openZip = promisify(yauzl.open);
+const crypto = require('crypto');
 
 const SCHEME = 'shici';
 const ROOT_URL = `${SCHEME}://local/`;
@@ -27,6 +28,20 @@ const API_LATEST = `https://api.github.com/repos/${UPDATE_SOURCE.owner}/${UPDATE
 
 // 下载锁：防止页面切换/重复点击导致同一个更新包被下载多次。
 let downloadInFlight = null;
+
+// launch-version 的可信结果：主进程保存自己推导的路径，渲染层只传 token 回来。
+// 防止渲染进程被攻破后借 launch IPC 覆盖任意文件、启动任意 exe。
+const applyHolder = { current: null };
+
+// 校验并消费一次性 token。传入的 result 里任何路径字段都被忽略。
+// 提取成纯函数便于测试 IPC 信任边界。
+function consumeApplyToken(result, holder) {
+  const token = result && typeof result === 'object' ? result.token : null;
+  if (!token || !holder.current || token !== holder.current.token) return null;
+  const apply = holder.current;
+  holder.current = null; // 一次性使用，防重放。
+  return apply;
+}
 
 // 让所有数据（IndexedDB 等）落在 exe 同级的 data 目录，删文件夹即彻底卸载。
 try {
@@ -281,24 +296,28 @@ async function downloadUpdate(url, onProgress) {
   const headerLength = Number(res.headers['content-length'] || 0);
   let received = 0;
   let lastReport = 0;
-  const chunks = [];
-  for await (const chunk of res) {
-    chunks.push(chunk);
-    received += chunk.length;
-    const now = Date.now();
-    // 节流：避免每个数据块都发 IPC，拖慢下载。
-    if (onProgress && now - lastReport > 120) {
-      lastReport = now;
-      if (headerLength > 0) {
-        onProgress({ percent: Math.min(99, Math.round((received / headerLength) * 100)), bytes: received });
-      } else {
-        // GitHub 下载常是 chunked，没有 content-length：显示已下载字节数。
-        onProgress({ percent: 0, bytes: received });
+
+  // 流式写盘：不在内存里攒完整包，避免大更新包时内存翻倍。
+  const { Transform } = require('stream');
+  const progress = new Transform({
+    transform(chunk, _enc, cb) {
+      received += chunk.length;
+      const now = Date.now();
+      // 节流：避免每个数据块都发 IPC，拖慢下载。
+      if (onProgress && now - lastReport > 120) {
+        lastReport = now;
+        if (headerLength > 0) {
+          onProgress({ percent: Math.min(99, Math.round((received / headerLength) * 100)), bytes: received });
+        } else {
+          // GitHub 下载常是 chunked，没有 content-length：显示已下载字节数。
+          onProgress({ percent: 0, bytes: received });
+        }
       }
-    }
-  }
+      cb(null, chunk);
+    },
+  });
+  await pipelineAsync(res, progress, fs.createWriteStream(dest));
   if (onProgress) onProgress({ percent: 100, bytes: received });
-  fs.writeFileSync(dest, Buffer.concat(chunks));
   return dest;
 }
 
@@ -331,13 +350,13 @@ async function applyUpdate(zipPath, onExtractProgress) {
       // 先放到同目录的 pending 文件，由 helper 进程在退出后原子替换。
       fs.copyFileSync(newAsar, pendingAsar);
 
-      return {
-        mode: 'asar',
-        version: info.newVersion,
-        newExe: app.getPath('exe'),
-        pendingAsar,
-        targetAsar,
+      const token = crypto.randomBytes(16).toString('hex');
+      applyHolder.current = {
+        token, mode: 'asar', version: info.newVersion,
+        newExe: app.getPath('exe'), pendingAsar, targetAsar,
       };
+      // 渲染层只拿到 token + 展示用字段；真实路径留在主进程。
+      return { mode: 'asar', version: info.newVersion, token };
     } finally {
       // 无论成功失败都清掉暂存目录：
       // 残留的 app.asar 会被 Electron 扫描到，导致 "Invalid package" 错误。
@@ -368,12 +387,12 @@ async function applyUpdate(zipPath, onExtractProgress) {
   if (fs.existsSync(finalDir)) fs.rmSync(finalDir, { recursive: true, force: true });
   fs.renameSync(staging, finalDir);
 
-  return {
-    finalDir,
-    newExe: path.join(finalDir, path.basename(newExe)),
-    version: info.newVersion,
-    oldDir: exeDir,
+  const token = crypto.randomBytes(16).toString('hex');
+  applyHolder.current = {
+    token, mode: 'full', version: info.newVersion,
+    newExe: path.join(finalDir, path.basename(newExe)), oldDir: exeDir,
   };
+  return { mode: 'full', version: info.newVersion, token };
 }
 
 // 生成独立 helper（PowerShell）：等主进程退出 → 替换 app.asar → 重启程序。
@@ -527,13 +546,17 @@ if (!gotLock) {
     return downloadInFlight;
   });
 
-  ipcMain.handle('launch-version', async (_event, newExe, oldDir, result) => {
+  ipcMain.handle('launch-version', async (_event, result) => {
     const { spawn } = require('child_process');
+    // 只认主进程签发的 token；渲染层传来的路径一律忽略。
+    const apply = consumeApplyToken(result, applyHolder);
+    if (!apply) return { ok: false, error: '更新会话无效，请重新检查更新' };
+
     try {
-      if (result && result.mode === 'asar') {
-        // 增量模式：pending asar 已就位，交给 helper 在退出后替换并重启。
-        if (!fs.existsSync(result.pendingAsar)) return { ok: false, error: '新版本文件不存在' };
-        const helper = writeAsarHelper(result.newExe, result.pendingAsar, result.targetAsar, process.pid);
+      if (apply.mode === 'asar') {
+        // 增量模式：路径全部来自主进程保存的可信结果。
+        if (!fs.existsSync(apply.pendingAsar)) return { ok: false, error: '新版本文件不存在' };
+        const helper = writeAsarHelper(apply.newExe, apply.pendingAsar, apply.targetAsar, process.pid);
         const child = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', helper], {
           detached: true, stdio: 'ignore', windowsHide: true,
         });
@@ -542,10 +565,10 @@ if (!gotLock) {
         app.exit(0);
         return { ok: true };
       }
-      // 全量模式：启动新目录里的 exe。
-      if (!fs.existsSync(newExe)) return { ok: false, error: '新版本程序不存在' };
-      const args = oldDir ? [`--cleanup-old=${oldDir}`] : [];
-      const child = spawn(newExe, args, { detached: true, stdio: 'ignore' });
+      // 全量模式：启动主进程推导出的新目录里的 exe。
+      if (!fs.existsSync(apply.newExe)) return { ok: false, error: '新版本程序不存在' };
+      const args = apply.oldDir ? [`--cleanup-old=${apply.oldDir}`] : [];
+      const child = spawn(apply.newExe, args, { detached: true, stdio: 'ignore' });
       child.on('error', () => { /* 启动失败不退出当前程序 */ });
       child.unref();
       app.exit(0);
